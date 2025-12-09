@@ -1,4 +1,4 @@
-# Ahmed Abdalrhman - Personal Portfolio
+
 
 A modern, responsive personal portfolio website built with Next.js, TypeScript, and TailwindCSS. Features a cyber-themed design with dark/light mode toggle and smooth animations.
 
@@ -110,5 +110,6 @@ Contributions, issues, and feature requests are welcome! Feel free to check the 
 ---
 
 Built with ❤️ by Ahmed Abdalrhman
+
 
 
