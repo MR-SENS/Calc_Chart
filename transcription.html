@@ -41,7 +41,7 @@ let stream = null;
 let recorder = null;
 let running = false;
 let queue = Promise.resolve();
-const CHUNK_MS = 8000;
+const CHUNK_MS = 15000;
 
 function setStatus(t) { statusEl.textContent = "الحالة: " + t; }
 function log(t) { logEl.textContent += new Date().toLocaleTimeString() + " " + t + "\n"; }
@@ -50,8 +50,8 @@ function nowTime() { return new Date().toLocaleTimeString("ar-EG", {hour12:false
 async function loadModel() {
   if (transcriber) return transcriber;
   setStatus("بحمل موديل التفريغ العربي… أول مرة ممكن تاخد شوية.");
-  log("loading Xenova/whisper-base q8");
-  transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-base", {
+  log("loading Xenova/whisper-small q8");
+  transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-small", {
     dtype: "q8",
     progress_callback: (p) => {
       if (p.status === "progress" && p.file) {
@@ -82,8 +82,11 @@ async function transcribeChunk(blob) {
     const level = rms(data);
     log("chunk sec=" + (data.length / 16000).toFixed(1) + " rms=" + level.toFixed(4));
     if (level < 0.004) { log("silent chunk skipped"); return; }
-    const out = await transcriber(data, { language: "arabic", task: "transcribe" });
-    const text = (out.text || "").trim();
+    const out = await transcriber(data, { language: "arabic", task: "transcribe", temperature: 0, no_repeat_ngram_size: 3, repetition_penalty: 1.3 });
+    let text = (out.text || "").trim();
+    text = text.replace(/(\S+)(\s+\1){2,}/g, "$1");
+    const words = text.split(/\s+/);
+    if (words.length > 12 && new Set(words).size / words.length < 0.25) { log("repetitive hallucination skipped: " + text.slice(0,80)); return; }
     log("text: " + text);
     if (text) {
       const p = document.createElement("p");
