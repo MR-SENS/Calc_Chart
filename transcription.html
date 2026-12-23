@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تفريغ حي عربي — صوت تاب الميتينج</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", Tahoma, sans-serif; margin: 24px; background:#0f1420; color:#e8ecf4; }
+  h1 { font-size: 22px; }
+  #status { background:#1a2236; border:1px solid #2c3a5c; border-radius:10px; padding:12px 16px; margin:14px 0; font-size:17px; }
+  button { font-size:19px; padding:12px 28px; border-radius:10px; border:0; cursor:pointer; background:#2f6fed; color:#fff; }
+  button:disabled { background:#44506b; cursor:default; }
+  #stopBtn { background:#b33a3a; margin-inline-start:10px; }
+  #transcript { background:#121a2c; border:1px solid #2c3a5c; border-radius:10px; padding:16px; min-height:300px; font-size:20px; line-height:1.9; white-space:pre-wrap; }
+  .line { margin:0 0 8px; }
+  .time { color:#8fa3c8; font-size:14px; margin-inline-end:8px; }
+  #log { color:#8fa3c8; font-size:14px; margin-top:14px; white-space:pre-wrap; direction:ltr; text-align:left; }
+</style>
+</head>
+<body>
+<h1>تفريغ حي عربي من صوت تاب الميتينج</h1>
+<div id="status">الحالة: جاهز. دوس «ابدأ التفريغ» واختار تاب الميتينج مع تفعيل Share tab audio.</div>
+<button id="startBtn">ابدأ التفريغ</button>
+<button id="stopBtn" disabled>وقف</button>
+<h2>النص المفرغ</h2>
+<div id="transcript"></div>
+<div id="log"></div>
+
+<script type="module">
+import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+env.allowLocalModels = false;
+
+const statusEl = document.getElementById("status");
+const transcriptEl = document.getElementById("transcript");
+const logEl = document.getElementById("log");
+const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
+
+let transcriber = null;
+let stream = null;
+let recorder = null;
+let running = false;
+let queue = Promise.resolve();
+const CHUNK_MS = 8000;
+
+function setStatus(t) { statusEl.textContent = "الحالة: " + t; }
+function log(t) { logEl.textContent += new Date().toLocaleTimeString() + " " + t + "\n"; }
+function nowTime() { return new Date().toLocaleTimeString("ar-EG", {hour12:false}); }
+
+async function loadModel() {
+  if (transcriber) return transcriber;
+  setStatus("بحمل موديل التفريغ العربي… أول مرة ممكن تاخد شوية.");
+  log("loading Xenova/whisper-base q8");
+  transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-base", {
+    dtype: "q8",
+    progress_callback: (p) => {
+      if (p.status === "progress" && p.file) {
+        setStatus("بحمل الموديل: " + p.file + " — " + Math.round(p.progress || 0) + "%");
+      }
+    }
+  });
+  log("model ready");
+  return transcriber;
+}
+
+async function decodeTo16k(blob) {
+  const buf = await blob.arrayBuffer();
+  const ctx = new OfflineAudioContext(1, 16000 * 30, 16000);
+  const audio = await ctx.decodeAudioData(buf);
+  return audio.getChannelData(0);
+}
+
+function rms(data) {
+  let s = 0;
+  for (let i = 0; i < data.length; i += 4) s += data[i] * data[i];
+  return Math.sqrt(s / (data.length / 4));
+}
+
+async function transcribeChunk(blob) {
+  try {
+    const data = await decodeTo16k(blob);
+    const level = rms(data);
+    log("chunk sec=" + (data.length / 16000).toFixed(1) + " rms=" + level.toFixed(4));
+    if (level < 0.004) { log("silent chunk skipped"); return; }
+    const out = await transcriber(data, { language: "arabic", task: "transcribe" });
+    const text = (out.text || "").trim();
+    log("text: " + text);
+    if (text) {
+      const p = document.createElement("p");
+      p.className = "line";
+      p.innerHTML = '<span class="time">' + nowTime() + "</span>";
+      p.appendChild(document.createTextNode(text));
+      transcriptEl.appendChild(p);
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+  } catch (e) {
+    log("chunk error: " + e.message);
+  }
+}
+
+function recordLoop() {
+  if (!running) return;
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+    queue = queue.then(() => transcribeChunk(blob));
+    if (running) recordLoop();
+  };
+  recorder.start();
+  setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, CHUNK_MS);
+}
+
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  try {
+    await loadModel();
+    setStatus("اختار تاب الميتينج من نافذة المشاركة وفعّل Share tab audio وبعدين دوس Share.");
+    const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    const audioTracks = display.getAudioTracks();
+    if (!audioTracks.length) {
+      setStatus("المشاركة بدأت من غير صوت. وقف وحاول تاني وفعّل Share tab audio.");
+      display.getTracks().forEach(t => t.stop());
+      startBtn.disabled = false;
+      return;
+    }
+    stream = new MediaStream(audioTracks);
+    display.getVideoTracks().forEach(t => t.stop());
+    audioTracks[0].addEventListener("ended", () => stopAll("مشاركة صوت التاب وقفت."));
+    running = true;
+    stopBtn.disabled = false;
+    setStatus("التفريغ شغال وبيسمع صوت تاب الميتينج. النص هيظهر تحت كل كام ثانية.");
+    log("capture started");
+    recordLoop();
+  } catch (e) {
+    setStatus("حصلت مشكلة: " + e.message);
+    log("start error: " + e.message);
+    startBtn.disabled = false;
+  }
+};
+
+function stopAll(msg) {
+  running = false;
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stopBtn.disabled = true;
+  startBtn.disabled = false;
+  setStatus(msg || "وقف التفريغ.");
+}
+stopBtn.onclick = () => stopAll();
+</script>
+</body>
+</html>
